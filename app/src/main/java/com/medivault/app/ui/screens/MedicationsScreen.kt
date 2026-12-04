@@ -1,7 +1,9 @@
 package com.medivault.app.ui.screens
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.TimePickerDialog
+import android.bluetooth.BluetoothDevice
 import android.content.pm.PackageManager
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -36,6 +38,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Alarm
+import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
@@ -44,17 +47,21 @@ import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FolderZip
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Medication
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.FilterChip
@@ -63,6 +70,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -93,13 +101,19 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
+import com.medivault.app.MainActivity
 import com.medivault.app.data.db.MedicationCheckInEntity
 import com.medivault.app.data.db.MedicationEntity
 import com.medivault.app.notification.MedicationAlarmScheduler
 import com.medivault.app.ui.components.SimplePhotoPreviewDialog
 import com.medivault.app.ui.viewmodel.MediVaultViewModel
 import com.medivault.app.util.CheckInShareHelper
+import com.medivault.app.util.MedicationTransferManager
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.time.Instant
 import java.time.LocalDate
@@ -123,10 +137,80 @@ fun MedicationsScreen(viewModel: MediVaultViewModel) {
         CheckInShareHelper.computePerMedicationStats(medications, allCheckIns)
     }
 
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var editingMedication by remember { mutableStateOf<MedicationEntity?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
     var showShareDialog by remember { mutableStateOf(false) }
+    var showScanSourceSheet by remember { mutableStateOf(false) }
+    var showBluetoothSendDialog by remember { mutableStateOf(false) }
+    var showBluetoothReceiveDialog by remember { mutableStateOf(false) }
+    var pendingBtAction by remember { mutableStateOf<String?>(null) }
+    var scannedQrResult by remember { mutableStateOf<String?>(null) }
     var previewMedPhoto by remember { mutableStateOf<Pair<String, File>?>(null) }
+
+    // 蓝牙权限申请（Android 12+）
+    val btPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { perms ->
+        val allGranted = perms.values.all { it }
+        if (allGranted) {
+            when (pendingBtAction) {
+                "SEND" -> showBluetoothSendDialog = true
+                "RECEIVE" -> showBluetoothReceiveDialog = true
+            }
+        } else {
+            Toast.makeText(context, "需要授予附近蓝牙设备权限才能使用蓝牙直传", Toast.LENGTH_SHORT).show()
+        }
+        pendingBtAction = null
+    }
+
+    val requestBluetoothAndRun: (String) -> Unit = { action ->
+        if (MedicationTransferManager.hasBluetoothPermissions(context)) {
+            if (action == "SEND") showBluetoothSendDialog = true else showBluetoothReceiveDialog = true
+        } else {
+            pendingBtAction = action
+            MainActivity.suppressNextLockOnce()
+            btPermissionLauncher.launch(MedicationTransferManager.requiredBluetoothPermissions())
+        }
+    }
+
+    // 导入收到的高清药品照片包 (.zip)
+    val importMedPackageLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            viewModel.importMedicationPackageUri(uri)
+        }
+    }
+
+    // 内置相机扫一扫（ZXing 离线识别，无需微信/网络）
+    val qrScannerLauncher = rememberLauncherForActivityResult(
+        contract = ScanContract()
+    ) { result ->
+        val contents = result.contents
+        if (!contents.isNullOrBlank()) {
+            scannedQrResult = contents
+        }
+    }
+
+    // 从相册选二维码图片识别
+    val qrGalleryLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val decoded = withContext(Dispatchers.IO) {
+                    CheckInShareHelper.decodeQrFromUri(context, uri)
+                }
+                decoded.onSuccess { text ->
+                    scannedQrResult = text
+                }.onFailure { err ->
+                    Toast.makeText(context, err.message ?: "未识别到二维码", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
 
     // 统计数据
     val totalSpend = remember(medications) { medications.sumOf { it.totalPrice } }
@@ -171,6 +255,13 @@ fun MedicationsScreen(viewModel: MediVaultViewModel) {
                     containerColor = MaterialTheme.colorScheme.surface
                 ),
                 actions = {
+                    IconButton(onClick = { showScanSourceSheet = true }) {
+                        Icon(
+                            Icons.Default.QrCodeScanner,
+                            contentDescription = "扫一扫查看打卡码",
+                            tint = MaterialTheme.colorScheme.primary
+                        )
+                    }
                     TextButton(onClick = { showShareDialog = true }) {
                         Icon(
                             Icons.Default.QrCode2,
@@ -178,7 +269,7 @@ fun MedicationsScreen(viewModel: MediVaultViewModel) {
                             modifier = Modifier.size(20.dp)
                         )
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("共享打卡")
+                        Text("共享")
                     }
                 }
             )
@@ -721,7 +812,186 @@ fun MedicationsScreen(viewModel: MediVaultViewModel) {
             medications = medications,
             allCheckIns = allCheckIns,
             viewModel = viewModel,
-            onDismiss = { showShareDialog = false }
+            onDismiss = { showShareDialog = false },
+            onBluetoothSendClick = {
+                showShareDialog = false
+                requestBluetoothAndRun("SEND")
+            }
+        )
+    }
+
+    if (showBluetoothSendDialog) {
+        BluetoothSendDialog(
+            viewModel = viewModel,
+            onDismiss = { showBluetoothSendDialog = false }
+        )
+    }
+
+    if (showBluetoothReceiveDialog) {
+        BluetoothReceiveDialog(
+            viewModel = viewModel,
+            onDismiss = { showBluetoothReceiveDialog = false }
+        )
+    }
+
+    // 扫一扫 / 蓝牙接收 / 导入药品包来源选择
+    if (showScanSourceSheet) {
+        ModalBottomSheet(onDismissRequest = { showScanSourceSheet = false }) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 20.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "接收药品与打卡记录",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = "如需无损接收高清药盒照片，推荐使用「蓝牙直传接收」或「导入药品照片包 (.zip)」。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Button(
+                    onClick = {
+                        showScanSourceSheet = false
+                        requestBluetoothAndRun("RECEIVE")
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Default.Bluetooth, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("蓝牙直传接收（含高清药盒原图）")
+                }
+                OutlinedButton(
+                    onClick = {
+                        showScanSourceSheet = false
+                        MainActivity.suppressNextLockOnce()
+                        importMedPackageLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Default.FolderZip, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("导入收到的药品照片包 (.zip)")
+                }
+                OutlinedButton(
+                    onClick = {
+                        showScanSourceSheet = false
+                        MainActivity.suppressNextLockOnce()
+                        val options = ScanOptions().apply {
+                            setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                            setPrompt("请对准「夜叉护笺」打卡二维码")
+                            setBeepEnabled(true)
+                            setOrientationLocked(false)
+                        }
+                        qrScannerLauncher.launch(options)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Default.QrCodeScanner, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("相机扫一扫打卡二维码")
+                }
+                OutlinedButton(
+                    onClick = {
+                        showScanSourceSheet = false
+                        MainActivity.suppressNextLockOnce()
+                        qrGalleryLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Default.PhotoLibrary, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("从相册选择二维码图片识别")
+                }
+                Spacer(modifier = Modifier.height(16.dp))
+            }
+        }
+    }
+
+    // 扫码解析结果展示与一键导入弹窗
+    scannedQrResult?.let { content ->
+        val parsedPayload = remember(content) { CheckInShareHelper.parseQrPayload(content) }
+        val displayText = remember(content, parsedPayload) {
+            if (parsedPayload != null) {
+                CheckInShareHelper.formatQrPayloadForDisplay(parsedPayload)
+            } else {
+                content
+            }
+        }
+        AlertDialog(
+            onDismissRequest = { scannedQrResult = null },
+            title = {
+                Text(if (parsedPayload != null) "识别到夜叉护笺打卡码" else "扫码结果")
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (parsedPayload != null) {
+                        Text(
+                            text = "点击下方「一键导入本机」，将自动合并同名药品并补全打卡记录（不会覆盖您已有的其他药品）。",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = displayText,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                if (parsedPayload != null) {
+                    Button(
+                        onClick = {
+                            viewModel.importFromQrPayload(parsedPayload)
+                            scannedQrResult = null
+                        }
+                    ) {
+                        Text("一键导入本机")
+                    }
+                } else {
+                    Button(onClick = { scannedQrResult = null }) {
+                        Text("知道了")
+                    }
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    TextButton(
+                        onClick = {
+                            CheckInShareHelper.copyTextToClipboard(context, displayText)
+                            Toast.makeText(context, "已复制内容", Toast.LENGTH_SHORT).show()
+                        }
+                    ) {
+                        Text("复制")
+                    }
+                    if (parsedPayload != null) {
+                        TextButton(onClick = { scannedQrResult = null }) {
+                            Text("仅查看")
+                        }
+                    }
+                }
+            }
         )
     }
 }
@@ -731,15 +1001,19 @@ private fun CheckInShareDialog(
     medications: List<MedicationEntity>,
     allCheckIns: List<MedicationCheckInEntity>,
     viewModel: MediVaultViewModel,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onBluetoothSendClick: () -> Unit
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val qrContent = remember(medications, allCheckIns) {
-        CheckInShareHelper.buildCompactQrText(medications, allCheckIns)
+        CheckInShareHelper.buildCompactQrText(medications, allCheckIns, viewModel.repository.imageStorage)
+    }
+    val embeddedPhotoCount = remember(qrContent) {
+        CheckInShareHelper.parseQrPayload(qrContent)?.m?.count { !it.img.isNullOrBlank() } ?: 0
     }
     val qrBitmap = remember(qrContent) {
-        CheckInShareHelper.generateQrBitmap(qrContent, 560)
+        CheckInShareHelper.generateQrBitmap(qrContent, 720)
     }
     val fullTextReport = remember(medications, allCheckIns) {
         CheckInShareHelper.buildTextReport(medications, allCheckIns)
@@ -756,11 +1030,32 @@ private fun CheckInShareDialog(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text(
-                    text = "医生或家人用微信/相机扫码即可直接查看各药品已服天数与今日进度，也可一键生成长图或文字直接发微信。",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+                // 醒目提示：微信不支持扫纯文本二维码，必须用本 App 扫码
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.tertiaryContainer,
+                    border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.tertiary),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier.padding(10.dp),
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Warning,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.tertiary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = "重要提示：微信不支持扫描纯文本二维码！请用「夜叉护笺」右上角「扫一扫」扫描此码；若要直接发微信给对方查看，请点下方「发微信 · 打卡长图海报」或「文字报告」。",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                    }
+                }
 
                 Surface(
                     shape = RoundedCornerShape(16.dp),
@@ -771,13 +1066,52 @@ private fun CheckInShareDialog(
                         bitmap = qrBitmap.asImageBitmap(),
                         contentDescription = "服药打卡二维码",
                         modifier = Modifier
-                            .size(200.dp)
+                            .size(220.dp)
                             .padding(10.dp)
                     )
                 }
 
-                // 微信发送长图海报（最推荐，对方打开即看）
+                if (embeddedPhotoCount > 0) {
+                    Text(
+                        text = "✓ 已自动内嵌 $embeddedPhotoCount 张药盒照片缩略图（对方扫码导入后同步显示图片）",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+
+                // 蓝牙直传（含高清药盒原图，无需网络）
                 Button(
+                    onClick = onBluetoothSendClick,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Default.Bluetooth, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("蓝牙直传给附近手机（含高清原图）")
+                }
+
+                // 互传/微信发送高清药品照片包 (.zip)
+                OutlinedButton(
+                    onClick = {
+                        scope.launch {
+                            MedicationTransferManager.shareZipViaSystem(
+                                context = context,
+                                database = viewModel.repository.database,
+                                imageStorage = viewModel.repository.imageStorage
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Default.FolderZip, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("互传 / 微信发药品照片包 (.zip)")
+                }
+
+                // 微信发送长图海报（对方打开即看）
+                OutlinedButton(
                     onClick = {
                         val poster = CheckInShareHelper.generateReportCardBitmap(medications, allCheckIns)
                         CheckInShareHelper.shareBitmap(context, poster, "夜叉护笺_打卡长图", "微信发送服药打卡长图")
@@ -864,6 +1198,250 @@ private fun CheckInShareDialog(
     )
 }
 
+private fun formatBytesLabel(bytes: Int): String = when {
+    bytes >= 1024 * 1024 -> String.format(Locale.US, "%.2f MB", bytes / (1024.0 * 1024.0))
+    bytes >= 1024 -> String.format(Locale.US, "%.1f KB", bytes / 1024.0)
+    else -> "$bytes B"
+}
+
+@SuppressLint("MissingPermission")
+@Composable
+private fun BluetoothSendDialog(
+    viewModel: MediVaultViewModel,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val pairedDevices = remember { MedicationTransferManager.getPairedDevices(context) }
+    var isSending by remember { mutableStateOf(false) }
+    var sentBytes by remember { mutableIntStateOf(0) }
+    var totalBytes by remember { mutableIntStateOf(0) }
+    var statusText by remember {
+        mutableStateOf("请先在对方手机打开「夜叉护笺 → 右上角扫码图标 → 蓝牙直传接收」，然后点击下方已配对设备开始发送：")
+    }
+
+    AlertDialog(
+        onDismissRequest = { if (!isSending) onDismiss() },
+        title = { Text("蓝牙直传（含高清药盒原图）") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                if (isSending) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (totalBytes > 0) {
+                            val fraction = (sentBytes.toFloat() / totalBytes).coerceIn(0f, 1f)
+                            LinearProgressIndicator(
+                                progress = { fraction },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(10.dp)
+                                    .clip(RoundedCornerShape(5.dp))
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "${formatBytesLabel(sentBytes)} / ${formatBytesLabel(totalBytes)}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                Text(
+                                    text = "${(fraction * 100).toInt()}%",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        } else {
+                            LinearProgressIndicator(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(8.dp)
+                                    .clip(RoundedCornerShape(4.dp))
+                            )
+                        }
+                    }
+                } else if (pairedDevices.isEmpty()) {
+                    Text(
+                        text = "未找到已配对蓝牙设备，请先在手机系统「设置 → 蓝牙」中开启蓝牙并与另一台手机配对。",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error
+                    )
+                } else {
+                    pairedDevices.forEach { device: BluetoothDevice ->
+                        val name = runCatching { device.name }.getOrNull() ?: device.address
+                        OutlinedButton(
+                            onClick = {
+                                isSending = true
+                                sentBytes = 0
+                                totalBytes = 0
+                                statusText = "正在连接「$name」…"
+                                scope.launch {
+                                    val res = MedicationTransferManager.sendViaBluetooth(
+                                        context = context,
+                                        device = device,
+                                        database = viewModel.repository.database,
+                                        imageStorage = viewModel.repository.imageStorage,
+                                        onProgress = { sent, total, phase ->
+                                            sentBytes = sent
+                                            totalBytes = total
+                                            statusText = "$name：$phase"
+                                        }
+                                    )
+                                    isSending = false
+                                    res.onSuccess { bytes ->
+                                        Toast.makeText(
+                                            context,
+                                            "蓝牙直传成功（共 ${formatBytesLabel(bytes)}，含高清原图）！",
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                        onDismiss()
+                                    }.onFailure { err ->
+                                        statusText = err.message ?: "蓝牙发送失败"
+                                    }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Icon(Icons.Default.Bluetooth, contentDescription = null, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(enabled = !isSending, onClick = onDismiss) {
+                Text("关闭")
+            }
+        }
+    )
+}
+
+@Composable
+private fun BluetoothReceiveDialog(
+    viewModel: MediVaultViewModel,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var statusText by remember {
+        mutableStateOf("已开启蓝牙直传通道，请用另一台已配对手机点击「共享 → 蓝牙直传给附近手机」并选择本机…")
+    }
+    var isWaiting by remember { mutableStateOf(true) }
+    var receivedBytes by remember { mutableIntStateOf(0) }
+    var totalBytes by remember { mutableIntStateOf(0) }
+
+    androidx.compose.runtime.LaunchedEffect(Unit) {
+        val res = MedicationTransferManager.listenAndReceiveViaBluetooth(
+            context = context,
+            database = viewModel.repository.database,
+            imageStorage = viewModel.repository.imageStorage,
+            onProgress = { rec, total, phase ->
+                receivedBytes = rec
+                totalBytes = total
+                statusText = phase
+            }
+        )
+        isWaiting = false
+        res.onSuccess { (meds, checkIns, photos) ->
+            viewModel.refreshLiveActivityNotification()
+            Toast.makeText(
+                context,
+                "蓝牙接收成功！已导入 $meds 种药品、$photos 张高清药盒原图、$checkIns 条打卡",
+                Toast.LENGTH_LONG
+            ).show()
+            onDismiss()
+        }.onFailure { err ->
+            statusText = err.message ?: "等待接收已结束"
+        }
+    }
+
+    androidx.compose.runtime.DisposableEffect(Unit) {
+        onDispose {
+            MedicationTransferManager.cancelBluetoothListening()
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = {
+            MedicationTransferManager.cancelBluetoothListening()
+            onDismiss()
+        },
+        title = { Text("蓝牙等待接收（含高清原图）") },
+        text = {
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (isWaiting) {
+                    if (totalBytes > 0) {
+                        val fraction = (receivedBytes.toFloat() / totalBytes).coerceIn(0f, 1f)
+                        LinearProgressIndicator(
+                            progress = { fraction },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(10.dp)
+                                .clip(RoundedCornerShape(5.dp))
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "${formatBytesLabel(receivedBytes)} / ${formatBytesLabel(totalBytes)}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = "${(fraction * 100).toInt()}%",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    } else {
+                        CircularProgressIndicator()
+                    }
+                }
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    MedicationTransferManager.cancelBluetoothListening()
+                    onDismiss()
+                }
+            ) {
+                Text(if (isWaiting) "取消等待" else "关闭")
+            }
+        }
+    )
+}
+
 @Composable
 private fun StatSummaryCard(
     title: String,
@@ -936,6 +1514,7 @@ private fun MedicationEditorDialog(
     }
 
     val launchMedCamera = {
+        MainActivity.suppressNextLockOnce()
         val (file, uri) = viewModel.repository.imageStorage.createCameraTempFile()
         pendingCameraFile = file
         cameraLauncher.launch(uri)
@@ -1007,6 +1586,7 @@ private fun MedicationEditorDialog(
                         }
                         OutlinedButton(
                             onClick = {
+                                MainActivity.suppressNextLockOnce()
                                 galleryLauncher.launch(
                                     PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                                 )

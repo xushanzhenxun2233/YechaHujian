@@ -88,6 +88,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
+import com.medivault.app.MainActivity
 import com.medivault.app.data.db.MedicalPhotoEntity
 import com.medivault.app.ui.components.RECORD_CATEGORIES
 import com.medivault.app.ui.components.RecordDetailDialog
@@ -143,6 +144,7 @@ fun RecordsScreen(viewModel: MediVaultViewModel) {
     }
 
     val launchCamera = {
+        MainActivity.suppressNextLockOnce()
         val (file, uri) = viewModel.repository.imageStorage.createCameraTempFile()
         pendingCameraFile = file
         takePictureLauncher.launch(uri)
@@ -570,6 +572,7 @@ fun RecordsScreen(viewModel: MediVaultViewModel) {
                 OutlinedButton(
                     onClick = {
                         showAddSourceSheet = false
+                        MainActivity.suppressNextLockOnce()
                         pickPhotosLauncher.launch(
                             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
                         )

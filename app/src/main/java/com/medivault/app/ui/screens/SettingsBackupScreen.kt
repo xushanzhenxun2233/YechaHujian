@@ -63,6 +63,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.medivault.app.MainActivity
 import com.medivault.app.ui.viewmodel.MediVaultViewModel
 import com.medivault.app.util.BiometricAuthHelper
 import com.medivault.app.util.ThemeMode
@@ -409,6 +410,7 @@ fun SettingsBackupScreen(
 
                         Button(
                             onClick = {
+                                MainActivity.suppressNextLockOnce()
                                 val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
                                 createBackupLauncher.launch("夜叉护笺_备份_$stamp.zip")
                             },
@@ -423,6 +425,7 @@ fun SettingsBackupScreen(
 
                         OutlinedButton(
                             onClick = {
+                                MainActivity.suppressNextLockOnce()
                                 openBackupLauncher.launch(arrayOf("application/zip", "application/octet-stream", "*/*"))
                             },
                             enabled = !isBusy,

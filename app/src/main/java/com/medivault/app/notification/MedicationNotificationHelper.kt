@@ -173,8 +173,8 @@ object MedicationNotificationHelper {
         val totalTarget = activeMeds.sumOf { it.timesPerDay }
         val completed = todayCheckIns.count { it.medicationId in activeIds }.coerceAtMost(totalTarget)
 
-        // 找出当前尚未打卡完的下一个药品，供实时通知栏一键打卡
-        val nextPendingMed = activeMeds.firstOrNull { med ->
+        // 列出所有尚未打卡完的在服药品
+        val pendingMeds = activeMeds.filter { med ->
             val taken = todayCheckIns.count { it.medicationId == med.id }
             taken < med.timesPerDay
         }
@@ -190,27 +190,55 @@ object MedicationNotificationHelper {
             .minByOrNull { it.first }
             ?.second
 
-        val openAppIntent = Intent(context, MainActivity::class.java).apply {
+        // 点击实时活动卡片直接展开「今日全部药品快捷打卡选项卡」
+        val quickPanelIntent = Intent(context, QuickCheckInPopupActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
         }
-        val openPending = PendingIntent.getActivity(
+        val quickPanelPending = PendingIntent.getActivity(
             context,
             LIVE_NOTIFICATION_ID,
-            openAppIntent,
+            quickPanelIntent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         val title = if (completed >= totalTarget) {
             "今日服药已全部完成 ($completed/$totalTarget)"
         } else {
-            "今日服药进度 $completed/$totalTarget 次"
+            "今日服药进度 $completed/$totalTarget 次（共 ${activeMeds.size} 种药）"
         }
 
         val contentText = when {
-            completed >= totalTarget -> "夜叉护笺 · 今日所有在服药品均已按时打卡"
-            nextReminderHint != null -> "下次提醒：$nextReminderHint"
-            nextPendingMed != null -> "待服：${nextPendingMed.name}（${nextPendingMed.dosageText}）"
-            else -> "点击进入夜叉护笺查看服药清单"
+            completed >= totalTarget -> "夜叉护笺 · 今日全部 ${activeMeds.size} 种药品均已按时打卡"
+            pendingMeds.size > 1 -> {
+                val names = pendingMeds.take(3).joinToString("、") { it.name }
+                val suffix = if (pendingMeds.size > 3) " 等${pendingMeds.size}种" else ""
+                "待服：$names$suffix（点击或下拉展开全部）"
+            }
+            nextReminderHint != null -> "下次提醒：$nextReminderHint（点击展开打卡卡）"
+            pendingMeds.isNotEmpty() -> "待服：${pendingMeds.first().name}（${pendingMeds.first().dosageText}）"
+            else -> "点击展开今日服药打卡选项卡"
+        }
+
+        // 使用 InboxStyle 在通知栏下拉展开时逐行显示全部在服药品及各自进度
+        val inboxStyle = Notification.InboxStyle()
+            .setBigContentTitle("今日服药清单 · $completed/$totalTarget 次")
+            .setSummaryText("点击展开选项卡可为任意药品打卡")
+
+        activeMeds.forEach { med ->
+            val taken = todayCheckIns.count { it.medicationId == med.id }
+            val icon = when {
+                taken >= med.timesPerDay -> "✓"
+                taken > 0 -> "●"
+                else -> "○"
+            }
+            val nextTime = if (med.reminderEnabled) {
+                med.parsedReminderTimes()
+                    .mapNotNull { t -> runCatching { LocalTime.parse(t) to t }.getOrNull() }
+                    .firstOrNull { (lt, _) -> !lt.isBefore(now) }
+                    ?.second
+            } else null
+            val timePart = if (nextTime != null && taken < med.timesPerDay) " · 下次$nextTime" else ""
+            inboxStyle.addLine("$icon ${med.name}（$taken/${med.timesPerDay}次 · ${med.dosageText}$timePart）")
         }
 
         val builder = Notification.Builder(context, CHANNEL_LIVE_ACTIVITY)
@@ -218,32 +246,41 @@ object MedicationNotificationHelper {
             .setContentTitle(title)
             .setContentText(contentText)
             .setSubText("$completed/$totalTarget")
+            .setStyle(inboxStyle)
             .setOngoing(completed < totalTarget)
             .setOnlyAlertOnce(true)
             .setCategory(Notification.CATEGORY_PROGRESS)
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setProgress(totalTarget.coerceAtLeast(1), completed, false)
-            .setContentIntent(openPending)
+            .setContentIntent(quickPanelPending)
 
-        if (nextPendingMed != null) {
+        // 通知栏展开后最多放 3 个按钮：
+        // - 待服药品 <= 2 种：每种一个直接打卡按钮 + 「展开全部」选项卡按钮
+        // - 待服药品 >= 3 种：前 2 种直接打卡按钮 + 「展开全部(N种)」选项卡按钮
+        val directActionMeds = pendingMeds.take(2)
+        directActionMeds.forEachIndexed { idx, med ->
             val quickCheckInIntent = Intent(context, MedicationCheckInActionReceiver::class.java).apply {
-                putExtra(EXTRA_MED_ID, nextPendingMed.id)
-                putExtra(EXTRA_MED_NAME, nextPendingMed.name)
+                putExtra(EXTRA_MED_ID, med.id)
+                putExtra(EXTRA_MED_NAME, med.name)
                 putExtra(EXTRA_NOTIFICATION_ID, -1)
             }
             val quickPending = PendingIntent.getBroadcast(
                 context,
-                LIVE_NOTIFICATION_ID + 1,
+                LIVE_NOTIFICATION_ID + 10 + idx,
                 quickCheckInIntent,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
             )
-            val action = Notification.Action.Builder(
-                null,
-                "打卡：${nextPendingMed.name}",
-                quickPending
-            ).build()
-            builder.addAction(action)
+            val shortName = if (med.name.length > 5) med.name.take(5) + "…" else med.name
+            builder.addAction(
+                Notification.Action.Builder(null, "打卡:$shortName", quickPending).build()
+            )
         }
+
+        // 始终提供「展开选项卡」按钮，一键弹出全部药品打卡面板
+        val expandLabel = if (pendingMeds.size > 2) "展开全部(${pendingMeds.size}种)" else "展开选项卡"
+        builder.addAction(
+            Notification.Action.Builder(null, expandLabel, quickPanelPending).build()
+        )
 
         // 在 Android 16 (API 36+) 上通过反射启用官方 Live Updates (Promoted Ongoing) 实时胶囊展示
         runCatching {

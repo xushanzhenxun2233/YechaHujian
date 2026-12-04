@@ -10,6 +10,7 @@ import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import androidx.core.content.FileProvider
+import com.medivault.app.MainActivity
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -140,6 +141,7 @@ class ImageStorageHelper(private val context: Context) {
      */
     fun shareImage(activityContext: Context, imageFile: File, caption: String = "") {
         if (!imageFile.exists()) return
+        MainActivity.suppressNextLockOnce()
         val contentUri = FileProvider.getUriForFile(
             context,
             "${context.packageName}.fileprovider",

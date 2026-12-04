@@ -16,6 +16,8 @@ import com.medivault.app.notification.MedicationAlarmScheduler
 import com.medivault.app.notification.MedicationNotificationHelper
 import com.medivault.app.util.AppPreferences
 import com.medivault.app.util.LocationRegionResolver
+import com.medivault.app.util.MedicationTransferManager
+import com.medivault.app.util.QrCheckInPayload
 import com.medivault.app.util.ThemeMode
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -216,6 +218,31 @@ class MediVaultViewModel(
         preferences.setLiveActivityEnabled(enabled)
         refreshLiveActivityNotification()
         _snackbarMessages.tryEmit(if (enabled) "已开启通知栏实时服药进度" else "已关闭通知栏实时服药进度")
+    }
+
+    fun importFromQrPayload(payload: QrCheckInPayload) {
+        viewModelScope.launch {
+            val (medCount, checkInCount) = repository.importQrCheckInPayload(payload)
+            MedicationNotificationHelper.updateLiveMedicationActivity(appContext)
+            _snackbarMessages.tryEmit("扫码导入成功：同步 $medCount 种药品、新增 $checkInCount 条打卡记录")
+        }
+    }
+
+    fun importMedicationPackageUri(uri: Uri) {
+        viewModelScope.launch {
+            val res = MedicationTransferManager.importFromUri(
+                context = appContext,
+                uri = uri,
+                database = repository.database,
+                imageStorage = repository.imageStorage
+            )
+            res.onSuccess { (meds, checkIns, photos) ->
+                MedicationNotificationHelper.updateLiveMedicationActivity(appContext)
+                _snackbarMessages.tryEmit("导入成功：同步 $meds 种药品、$photos 张高清药盒原图、$checkIns 条打卡")
+            }.onFailure { err ->
+                _snackbarMessages.tryEmit("导入失败：${err.message}")
+            }
+        }
     }
 
     // --- 医保计算器与 GPS 地区推断 ---

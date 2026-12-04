@@ -69,6 +69,17 @@ class MainActivity : FragmentActivity() {
 
     companion object {
         private var sessionUnlocked = false
+
+        @Volatile
+        private var suppressLockUntilMillis = 0L
+
+        /**
+         * 启动扫码、拍照、相册、系统分享或文件选择器前调用，
+         * 避免因临时切出到系统界面触发 onStop 而重复弹出生物识别锁。
+         */
+        fun suppressNextLockOnce() {
+            suppressLockUntilMillis = System.currentTimeMillis() + 60_000L
+        }
     }
 
     private var isUnlocked by mutableStateOf(true)
@@ -159,6 +170,10 @@ class MainActivity : FragmentActivity() {
 
     override fun onResume() {
         super.onResume()
+        // 回到前台后清除临时免锁标记，保证下次真正切后台仍会正常上锁
+        if (isUnlocked) {
+            suppressLockUntilMillis = 0L
+        }
         if (!isUnlocked && pendingAutoAuth && !isAuthenticating && hasWindowFocus()) {
             window.decorView.post {
                 if (!isUnlocked && pendingAutoAuth && !isAuthenticating && hasWindowFocus()) {
@@ -183,6 +198,11 @@ class MainActivity : FragmentActivity() {
         super.onStop()
         val app = application as MediVaultApp
         if (!isChangingConfigurations) {
+            val suppressed = System.currentTimeMillis() < suppressLockUntilMillis
+            if (suppressed) {
+                // 放行本次内部跳转（扫码/拍照/选图/分享），不锁定
+                return
+            }
             if (!isAuthenticating && app.preferences.biometricLockEnabled.value) {
                 sessionUnlocked = false
                 isUnlocked = false
