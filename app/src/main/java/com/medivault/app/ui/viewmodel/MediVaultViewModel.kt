@@ -202,6 +202,11 @@ class MediVaultViewModel(
         preferences.setThemeMode(mode)
     }
 
+    fun setDynamicColorEnabled(enabled: Boolean) {
+        preferences.setDynamicColorEnabled(enabled)
+        _snackbarMessages.tryEmit(if (enabled) "已启用 Android 12+ Material You 动态取色" else "已切换为夜叉护笺青色主题")
+    }
+
     fun setBiometricLockEnabled(enabled: Boolean) {
         preferences.setBiometricLockEnabled(enabled)
         _snackbarMessages.tryEmit(if (enabled) "已开启进入 App 生物识别认证" else "已关闭进入 App 生物识别认证")

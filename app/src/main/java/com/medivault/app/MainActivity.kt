@@ -9,12 +9,14 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -34,7 +36,6 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -49,6 +50,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -64,41 +66,68 @@ import com.medivault.app.ui.viewmodel.MediVaultViewModel
 import com.medivault.app.util.BiometricAuthHelper
 
 class MainActivity : FragmentActivity() {
+
+    companion object {
+        private var sessionUnlocked = false
+    }
+
+    private var isUnlocked by mutableStateOf(true)
+    private var authError by mutableStateOf<String?>(null)
+    private var isAuthenticating = false
+    private var pendingAutoAuth = false
+
+    private fun triggerBiometricAuth() {
+        authError = null
+        if (!BiometricAuthHelper.canAuthenticate(this)) {
+            sessionUnlocked = true
+            isUnlocked = true
+            pendingAutoAuth = false
+            return
+        }
+        if (isAuthenticating) return
+        isAuthenticating = true
+        pendingAutoAuth = false
+        BiometricAuthHelper.authenticate(
+            activity = this,
+            onSuccess = {
+                isAuthenticating = false
+                sessionUnlocked = true
+                isUnlocked = true
+            },
+            onError = { msg ->
+                isAuthenticating = false
+                authError = msg
+            }
+        )
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
         val app = application as MediVaultApp
+        val lockEnabled = app.preferences.biometricLockEnabled.value
+        isUnlocked = !lockEnabled || (savedInstanceState != null && sessionUnlocked)
+        if (isUnlocked) {
+            sessionUnlocked = true
+            pendingAutoAuth = false
+        } else {
+            pendingAutoAuth = true
+        }
+
         setContent {
             val themeMode by app.preferences.themeMode.collectAsState()
-            val lockEnabled by app.preferences.biometricLockEnabled.collectAsState()
-            var isUnlocked by rememberSaveable { mutableStateOf(!lockEnabled) }
-            var authMessage by remember { mutableStateOf("请验证指纹、面容或锁屏密码进入夜叉护笺") }
+            val dynamicColorEnabled by app.preferences.dynamicColorEnabled.collectAsState()
 
-            val triggerAuth = {
-                BiometricAuthHelper.authenticate(
-                    activity = this@MainActivity,
-                    onSuccess = { isUnlocked = true },
-                    onError = { err -> authMessage = err }
-                )
-            }
-
-            // 进入 App 自动弹出系统生物识别认证
-            LaunchedEffect(lockEnabled) {
-                if (!lockEnabled) {
-                    isUnlocked = true
-                } else if (!isUnlocked) {
-                    triggerAuth()
-                }
-            }
-
-            MediVaultTheme(themeMode = themeMode) {
-                if (lockEnabled && !isUnlocked) {
-                    BiometricLockScreen(
-                        message = authMessage,
-                        onRetryAuth = triggerAuth
-                    )
-                } else {
+            MediVaultTheme(
+                themeMode = themeMode,
+                dynamicColor = dynamicColorEnabled
+            ) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.background)
+                ) {
                     val vm: MediVaultViewModel = viewModel(
                         factory = MediVaultViewModel.Factory(
                             appContext = applicationContext,
@@ -107,59 +136,119 @@ class MainActivity : FragmentActivity() {
                             preferences = app.preferences
                         )
                     )
-                    MediVaultRoot(viewModel = vm)
+                    MediVaultRoot(
+                        viewModel = vm,
+                        onLockNow = {
+                            sessionUnlocked = false
+                            isUnlocked = false
+                            pendingAutoAuth = false
+                            triggerBiometricAuth()
+                        }
+                    )
+
+                    if (!isUnlocked) {
+                        BiometricLockOverlay(
+                            errorMessage = authError,
+                            onUnlockClick = { triggerBiometricAuth() }
+                        )
+                    }
                 }
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (!isUnlocked && pendingAutoAuth && !isAuthenticating && hasWindowFocus()) {
+            window.decorView.post {
+                if (!isUnlocked && pendingAutoAuth && !isAuthenticating && hasWindowFocus()) {
+                    triggerBiometricAuth()
+                }
+            }
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && !isUnlocked && pendingAutoAuth && !isAuthenticating) {
+            window.decorView.post {
+                if (!isUnlocked && pendingAutoAuth && !isAuthenticating && hasWindowFocus()) {
+                    triggerBiometricAuth()
+                }
+            }
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        val app = application as MediVaultApp
+        if (!isChangingConfigurations) {
+            if (!isAuthenticating && app.preferences.biometricLockEnabled.value) {
+                sessionUnlocked = false
+                isUnlocked = false
+                pendingAutoAuth = true
+                authError = null
             }
         }
     }
 }
 
 @Composable
-private fun BiometricLockScreen(
-    message: String,
-    onRetryAuth: () -> Unit
+private fun BiometricLockOverlay(
+    errorMessage: String?,
+    onUnlockClick: () -> Unit
 ) {
-    Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.background
+    val interactionSource = remember { MutableInteractionSource() }
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .clickable(interactionSource = interactionSource, indication = null) { }
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(32.dp),
-            verticalArrangement = Arrangement.Center,
-            horizontalAlignment = Alignment.CenterHorizontally
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
         ) {
             Image(
                 painter = painterResource(id = R.drawable.ic_launcher_foreground_img),
                 contentDescription = "夜叉护笺",
+                contentScale = ContentScale.Crop,
                 modifier = Modifier
-                    .size(104.dp)
-                    .clip(RoundedCornerShape(24.dp))
+                    .size(92.dp)
+                    .clip(RoundedCornerShape(22.dp))
             )
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(20.dp))
             Text(
                 text = "夜叉护笺",
-                style = MaterialTheme.typography.headlineMedium,
-                fontWeight = FontWeight.Bold
+                style = MaterialTheme.typography.headlineSmall,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onBackground
             )
             Spacer(modifier = Modifier.height(8.dp))
             Text(
-                text = message,
+                text = "已开启生物识别保护，请验证身份",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
             Spacer(modifier = Modifier.height(28.dp))
             Button(
-                onClick = onRetryAuth,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier
-                    .fillMaxWidth(0.75f)
-                    .height(50.dp)
+                onClick = onUnlockClick,
+                shape = RoundedCornerShape(14.dp)
             ) {
                 Icon(Icons.Default.Fingerprint, contentDescription = null)
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("验证生物识别解锁", fontWeight = FontWeight.SemiBold)
+                Text("指纹 / 人脸解锁")
+            }
+            if (!errorMessage.isNullOrBlank()) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Text(
+                    text = errorMessage,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error
+                )
             }
         }
     }
@@ -171,7 +260,10 @@ private data class NavTab(
 )
 
 @Composable
-private fun MediVaultRoot(viewModel: MediVaultViewModel) {
+private fun MediVaultRoot(
+    viewModel: MediVaultViewModel,
+    onLockNow: () -> Unit
+) {
     // 默认第一个标签页为「开药打卡」
     var selectedTab by rememberSaveable { mutableIntStateOf(0) }
     val snackbarHostState = remember { SnackbarHostState() }
@@ -217,6 +309,8 @@ private fun MediVaultRoot(viewModel: MediVaultViewModel) {
     }
 
     Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        contentColor = MaterialTheme.colorScheme.onBackground,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
             NavigationBar {
@@ -240,7 +334,7 @@ private fun MediVaultRoot(viewModel: MediVaultViewModel) {
                 0 -> MedicationsScreen(viewModel)
                 1 -> RecordsScreen(viewModel)
                 2 -> InsuranceScreen(viewModel)
-                3 -> SettingsBackupScreen(viewModel)
+                3 -> SettingsBackupScreen(viewModel, onLockNow = onLockNow)
             }
         }
     }

@@ -7,6 +7,11 @@ import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 
+/**
+ * 生物识别安全锁模块（指纹 / 人脸 / 系统锁屏密码兜底）：
+ * - 按 API 30+ 与 API 26-29 区分合法认证器组合，避免低版本 IllegalArgumentException
+ * - 宿主 Activity 需继承 FragmentActivity 且主题为 Theme.AppCompat.DayNight.NoActionBar
+ */
 object BiometricAuthHelper {
 
     private fun allowedAuthenticators(): Int {
@@ -21,48 +26,45 @@ object BiometricAuthHelper {
     }
 
     fun canAuthenticate(context: Context): Boolean {
-        val manager = BiometricManager.from(context)
-        return manager.canAuthenticate(allowedAuthenticators()) == BiometricManager.BIOMETRIC_SUCCESS
+        return try {
+            BiometricManager.from(context)
+                .canAuthenticate(allowedAuthenticators()) == BiometricManager.BIOMETRIC_SUCCESS
+        } catch (_: Exception) {
+            false
+        }
     }
 
     fun authenticate(
         activity: FragmentActivity,
-        title: String = "夜叉护笺 · 身份认证",
-        subtitle: String = "请使用指纹、面容或锁屏密码解锁您的隐私病例与用药记录",
+        title: String = "夜叉护笺 · 验证身份以进入",
+        subtitle: String = "请使用指纹、人脸或系统锁屏密码解锁",
         onSuccess: () -> Unit,
         onError: (String) -> Unit
     ) {
-        if (!canAuthenticate(activity)) {
-            // 如果设备未设置任何锁屏或生物识别，安全放行并提示
-            onSuccess()
-            return
+        try {
+            val executor = ContextCompat.getMainExecutor(activity)
+            val callback = object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    super.onAuthenticationSucceeded(result)
+                    onSuccess()
+                }
+
+                override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                    super.onAuthenticationError(errorCode, errString)
+                    onError(errString.toString())
+                }
+            }
+
+            val prompt = BiometricPrompt(activity, executor, callback)
+            val promptInfo = BiometricPrompt.PromptInfo.Builder()
+                .setTitle(title)
+                .setSubtitle(subtitle)
+                .setAllowedAuthenticators(allowedAuthenticators())
+                .build()
+
+            prompt.authenticate(promptInfo)
+        } catch (e: Exception) {
+            onError(e.message ?: "当前设备暂不支持生物识别验证")
         }
-
-        val executor = ContextCompat.getMainExecutor(activity)
-        val callback = object : BiometricPrompt.AuthenticationCallback() {
-            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                super.onAuthenticationSucceeded(result)
-                onSuccess()
-            }
-
-            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                super.onAuthenticationError(errorCode, errString)
-                onError(errString.toString())
-            }
-
-            override fun onAuthenticationFailed() {
-                super.onAuthenticationFailed()
-                onError("生物识别未通过，请重试")
-            }
-        }
-
-        val prompt = BiometricPrompt(activity, executor, callback)
-        val promptInfo = BiometricPrompt.PromptInfo.Builder()
-            .setTitle(title)
-            .setSubtitle(subtitle)
-            .setAllowedAuthenticators(allowedAuthenticators())
-            .build()
-
-        prompt.authenticate(promptInfo)
     }
 }

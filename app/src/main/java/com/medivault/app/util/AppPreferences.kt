@@ -23,6 +23,9 @@ class AppPreferences(context: Context) {
     private val _liveActivityEnabled = MutableStateFlow(prefs.getBoolean(KEY_LIVE_ACTIVITY, true))
     val liveActivityEnabled: StateFlow<Boolean> = _liveActivityEnabled.asStateFlow()
 
+    private val _dynamicColorEnabled = MutableStateFlow(prefs.getBoolean(KEY_DYNAMIC_COLOR, true))
+    val dynamicColorEnabled: StateFlow<Boolean> = _dynamicColorEnabled.asStateFlow()
+
     private fun loadThemeMode(): ThemeMode {
         val raw = prefs.getString(KEY_THEME_MODE, ThemeMode.SYSTEM.name)
         return runCatching { ThemeMode.valueOf(raw ?: ThemeMode.SYSTEM.name) }.getOrDefault(ThemeMode.SYSTEM)
@@ -43,9 +46,15 @@ class AppPreferences(context: Context) {
         _liveActivityEnabled.value = enabled
     }
 
+    fun setDynamicColorEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_DYNAMIC_COLOR, enabled).apply()
+        _dynamicColorEnabled.value = enabled
+    }
+
     companion object {
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_BIOMETRIC_LOCK = "biometric_lock_enabled"
         private const val KEY_LIVE_ACTIVITY = "live_activity_enabled"
+        private const val KEY_DYNAMIC_COLOR = "dynamic_color_enabled"
     }
 }

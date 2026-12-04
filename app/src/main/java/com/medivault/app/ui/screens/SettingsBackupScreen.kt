@@ -1,5 +1,6 @@
 package com.medivault.app.ui.screens
 
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.layout.Arrangement
@@ -22,6 +23,7 @@ import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.FolderZip
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Security
@@ -45,14 +47,24 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.medivault.app.ui.viewmodel.MediVaultViewModel
+import com.medivault.app.util.BiometricAuthHelper
 import com.medivault.app.util.ThemeMode
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -60,7 +72,12 @@ import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun SettingsBackupScreen(viewModel: MediVaultViewModel) {
+fun SettingsBackupScreen(
+    viewModel: MediVaultViewModel,
+    onLockNow: () -> Unit = {}
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val photos by viewModel.medicalPhotos.collectAsState()
     val medications by viewModel.medications.collectAsState()
     val checkIns by viewModel.allCheckIns.collectAsState()
@@ -68,8 +85,20 @@ fun SettingsBackupScreen(viewModel: MediVaultViewModel) {
     val isBusy by viewModel.isBackupBusy.collectAsState()
     val restorePreview by viewModel.pendingRestorePreview.collectAsState()
     val themeMode by viewModel.preferences.themeMode.collectAsState()
+    val dynamicColorEnabled by viewModel.preferences.dynamicColorEnabled.collectAsState()
     val biometricLockEnabled by viewModel.preferences.biometricLockEnabled.collectAsState()
     val liveActivityEnabled by viewModel.preferences.liveActivityEnabled.collectAsState()
+
+    var canUseBiometric by remember { mutableStateOf(BiometricAuthHelper.canAuthenticate(context)) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                canUseBiometric = BiometricAuthHelper.canAuthenticate(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     val storageSizeLabel = remember(photos.size, medications.size) {
         val bytes = viewModel.repository.getStorageBytes()
@@ -128,7 +157,7 @@ fun SettingsBackupScreen(viewModel: MediVaultViewModel) {
             item {
                 Card(
                     shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
@@ -142,7 +171,7 @@ fun SettingsBackupScreen(viewModel: MediVaultViewModel) {
                             )
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "主题外观（深色模式）",
+                                text = "Material 3 外观与深色模式",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
@@ -158,10 +187,37 @@ fun SettingsBackupScreen(viewModel: MediVaultViewModel) {
                             }
                         }
 
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Android 12+ Material You 动态取色",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                    Text(
+                                        text = "跟随系统壁纸自动生成主题色板",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Switch(
+                                    checked = dynamicColorEnabled,
+                                    onCheckedChange = { viewModel.setDynamicColorEnabled(it) }
+                                )
+                            }
+                        }
+
                         HorizontalDivider()
 
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .alpha(if (canUseBiometric) 1f else 0.45f),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
@@ -177,21 +233,50 @@ fun SettingsBackupScreen(viewModel: MediVaultViewModel) {
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Column {
                                     Text(
-                                        text = "进入 App 生物识别认证",
+                                        text = "进入前验证指纹 / 人脸",
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.SemiBold
                                     )
                                     Text(
-                                        text = "启动夜叉护笺时验证指纹、面容或锁屏密码",
+                                        text = if (canUseBiometric) {
+                                            "切后台即刻锁定；应用内切深浅色或旋屏免重验"
+                                        } else {
+                                            "当前设备未设置指纹、人脸或锁屏密码，已自动禁用"
+                                        },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
                             Switch(
-                                checked = biometricLockEnabled,
-                                onCheckedChange = { viewModel.setBiometricLockEnabled(it) }
+                                enabled = canUseBiometric,
+                                checked = canUseBiometric && biometricLockEnabled,
+                                onCheckedChange = { checked ->
+                                    if (checked) {
+                                        val activity = context as? FragmentActivity ?: return@Switch
+                                        BiometricAuthHelper.authenticate(
+                                            activity = activity,
+                                            title = "开启生物识别锁",
+                                            subtitle = "验证通过后启用退出即锁",
+                                            onSuccess = { viewModel.setBiometricLockEnabled(true) },
+                                            onError = { }
+                                        )
+                                    } else {
+                                        viewModel.setBiometricLockEnabled(false)
+                                    }
+                                }
                             )
+                        }
+
+                        OutlinedButton(
+                            enabled = canUseBiometric,
+                            onClick = onLockNow,
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Default.Lock, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("立即锁定并测试生物识别弹窗")
                         }
 
                         HorizontalDivider()
@@ -237,7 +322,7 @@ fun SettingsBackupScreen(viewModel: MediVaultViewModel) {
             item {
                 Card(
                     shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
@@ -282,7 +367,7 @@ fun SettingsBackupScreen(viewModel: MediVaultViewModel) {
             item {
                 Card(
                     shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),

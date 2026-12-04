@@ -64,9 +64,10 @@ class ReminderPopupActivity : ComponentActivity() {
 
         setContent {
             val themeMode by app.preferences.themeMode.collectAsState()
+            val dynamicColor by app.preferences.dynamicColorEnabled.collectAsState()
             val scope = rememberCoroutineScope()
 
-            MediVaultTheme(themeMode = themeMode) {
+            MediVaultTheme(themeMode = themeMode, dynamicColor = dynamicColor) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background

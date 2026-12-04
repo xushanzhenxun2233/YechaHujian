@@ -411,7 +411,7 @@ fun RecordsScreen(viewModel: MediVaultViewModel) {
                             border = if (isDragging || isReorderMode) {
                                 BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
                             } else null,
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
                         ) {
                             Column {
                                 Box(
