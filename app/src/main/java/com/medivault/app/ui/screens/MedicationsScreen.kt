@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -26,6 +27,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -99,6 +101,11 @@ fun MedicationsScreen(viewModel: MediVaultViewModel) {
     val medications by viewModel.medications.collectAsState()
     val selectedDateKey by viewModel.selectedDateKey.collectAsState()
     val checkInsForDate by viewModel.selectedDateCheckIns.collectAsState()
+    val allCheckIns by viewModel.allCheckIns.collectAsState()
+
+    val checkInCountByDate = remember(allCheckIns) {
+        allCheckIns.groupingBy { it.dateKey }.eachCount()
+    }
 
     var editingMedication by remember { mutableStateOf<MedicationEntity?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
@@ -226,16 +233,149 @@ fun MedicationsScreen(viewModel: MediVaultViewModel) {
                                 .clip(RoundedCornerShape(4.dp))
                         )
                         Spacer(modifier = Modifier.height(10.dp))
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        // 图例说明
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "有打卡记录",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    Icons.Default.CheckCircle,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Spacer(modifier = Modifier.width(3.dp))
+                                Text(
+                                    text = "当日全勤",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.25f))
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "未打卡",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             items(recentDates) { date ->
                                 val key = date.format(DateTimeFormatter.ISO_LOCAL_DATE)
+                                val isSelected = selectedDateKey == key
                                 val isToday = date == LocalDate.now()
+                                val dayCount = checkInCountByDate[key] ?: 0
+                                val hasRecord = dayCount > 0
+                                val isFullDone = totalDosesTarget > 0 && dayCount >= totalDosesTarget
                                 val label = if (isToday) "今天" else "${date.monthValue}/${date.dayOfMonth}"
-                                FilterChip(
-                                    selected = selectedDateKey == key,
-                                    onClick = { viewModel.selectDate(key) },
-                                    label = { Text(label) }
-                                )
+
+                                val cardBg = when {
+                                    isSelected && hasRecord -> MaterialTheme.colorScheme.primary
+                                    isSelected -> MaterialTheme.colorScheme.secondaryContainer
+                                    isFullDone -> MaterialTheme.colorScheme.primaryContainer
+                                    hasRecord -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                                    else -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+                                }
+                                val textColor = when {
+                                    isSelected && hasRecord -> MaterialTheme.colorScheme.onPrimary
+                                    isSelected -> MaterialTheme.colorScheme.onSecondaryContainer
+                                    hasRecord -> MaterialTheme.colorScheme.onPrimaryContainer
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f)
+                                }
+                                val border = when {
+                                    isSelected -> BorderStroke(2.dp, MaterialTheme.colorScheme.primary)
+                                    hasRecord -> BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.75f))
+                                    else -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                                }
+
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = cardBg,
+                                    border = border,
+                                    modifier = Modifier.clickable { viewModel.selectDate(key) }
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = if (hasRecord || isSelected) FontWeight.Bold else FontWeight.Normal,
+                                            color = textColor
+                                        )
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                        ) {
+                                            when {
+                                                isFullDone -> {
+                                                    Icon(
+                                                        Icons.Default.CheckCircle,
+                                                        contentDescription = "已全勤",
+                                                        tint = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(12.dp)
+                                                    )
+                                                    Text(
+                                                        text = "${dayCount}次",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = textColor
+                                                    )
+                                                }
+                                                hasRecord -> {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(7.dp)
+                                                            .clip(CircleShape)
+                                                            .background(
+                                                                if (isSelected) MaterialTheme.colorScheme.onPrimary
+                                                                else MaterialTheme.colorScheme.primary
+                                                            )
+                                                    )
+                                                    Text(
+                                                        text = "${dayCount}次",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = textColor
+                                                    )
+                                                }
+                                                else -> {
+                                                    Text(
+                                                        text = "无",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = textColor.copy(alpha = 0.7f)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
