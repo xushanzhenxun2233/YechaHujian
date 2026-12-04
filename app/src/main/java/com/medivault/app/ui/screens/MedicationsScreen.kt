@@ -3,10 +3,12 @@ package com.medivault.app.ui.screens
 import android.Manifest
 import android.app.TimePickerDialog
 import android.content.pm.PackageManager
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -34,14 +36,20 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Alarm
+import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Medication
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.QrCode2
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -70,11 +78,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -83,10 +93,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
+import com.medivault.app.data.db.MedicationCheckInEntity
 import com.medivault.app.data.db.MedicationEntity
 import com.medivault.app.notification.MedicationAlarmScheduler
 import com.medivault.app.ui.components.SimplePhotoPreviewDialog
 import com.medivault.app.ui.viewmodel.MediVaultViewModel
+import com.medivault.app.util.CheckInShareHelper
+import kotlinx.coroutines.launch
 import java.io.File
 import java.time.Instant
 import java.time.LocalDate
@@ -106,9 +119,13 @@ fun MedicationsScreen(viewModel: MediVaultViewModel) {
     val checkInCountByDate = remember(allCheckIns) {
         allCheckIns.groupingBy { it.dateKey }.eachCount()
     }
+    val perMedStats = remember(medications, allCheckIns) {
+        CheckInShareHelper.computePerMedicationStats(medications, allCheckIns)
+    }
 
     var editingMedication by remember { mutableStateOf<MedicationEntity?>(null) }
     var showAddDialog by remember { mutableStateOf(false) }
+    var showShareDialog by remember { mutableStateOf(false) }
     var previewMedPhoto by remember { mutableStateOf<Pair<String, File>?>(null) }
 
     // 统计数据
@@ -152,7 +169,18 @@ fun MedicationsScreen(viewModel: MediVaultViewModel) {
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.surface
-                )
+                ),
+                actions = {
+                    TextButton(onClick = { showShareDialog = true }) {
+                        Icon(
+                            Icons.Default.QrCode2,
+                            contentDescription = "快捷共享打卡记录",
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("共享打卡")
+                    }
+                }
             )
         },
         floatingActionButton = {
@@ -512,6 +540,39 @@ fun MedicationsScreen(viewModel: MediVaultViewModel) {
                                         color = MaterialTheme.colorScheme.tertiary,
                                         fontWeight = FontWeight.SemiBold
                                     )
+
+                                    // 单药品已服天数统计徽章
+                                    val medStat = perMedStats[med.id]
+                                    val daysTaken = medStat?.daysTaken ?: 0
+                                    val totalTakenDoses = medStat?.totalDoses ?: 0
+                                    Spacer(modifier = Modifier.height(5.dp))
+                                    Surface(
+                                        color = if (daysTaken > 0) MaterialTheme.colorScheme.primaryContainer
+                                        else MaterialTheme.colorScheme.surfaceVariant,
+                                        shape = RoundedCornerShape(8.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Icon(
+                                                Icons.Default.CalendarMonth,
+                                                contentDescription = null,
+                                                tint = if (daysTaken > 0) MaterialTheme.colorScheme.primary
+                                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.size(13.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = if (daysTaken > 0) "已吃 $daysTaken 天 · 累计 $totalTakenDoses 次"
+                                                else "尚未开始打卡",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (daysTaken > 0) MaterialTheme.colorScheme.onPrimaryContainer
+                                                else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
                                 if (med.reminderEnabled && med.isActive) {
                                     val reminderSummary = med.parsedReminderTimes().joinToString(" · ")
                                     if (reminderSummary.isNotBlank()) {
@@ -654,6 +715,153 @@ fun MedicationsScreen(viewModel: MediVaultViewModel) {
             onDismiss = { previewMedPhoto = null }
         )
     }
+
+    if (showShareDialog) {
+        CheckInShareDialog(
+            medications = medications,
+            allCheckIns = allCheckIns,
+            viewModel = viewModel,
+            onDismiss = { showShareDialog = false }
+        )
+    }
+}
+
+@Composable
+private fun CheckInShareDialog(
+    medications: List<MedicationEntity>,
+    allCheckIns: List<MedicationCheckInEntity>,
+    viewModel: MediVaultViewModel,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val qrContent = remember(medications, allCheckIns) {
+        CheckInShareHelper.buildCompactQrText(medications, allCheckIns)
+    }
+    val qrBitmap = remember(qrContent) {
+        CheckInShareHelper.generateQrBitmap(qrContent, 560)
+    }
+    val fullTextReport = remember(medications, allCheckIns) {
+        CheckInShareHelper.buildTextReport(medications, allCheckIns)
+    }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("快捷共享服药打卡记录") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Text(
+                    text = "医生或家人用微信/相机扫码即可直接查看各药品已服天数与今日进度，也可一键生成长图或文字直接发微信。",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = Color.White,
+                    tonalElevation = 2.dp
+                ) {
+                    Image(
+                        bitmap = qrBitmap.asImageBitmap(),
+                        contentDescription = "服药打卡二维码",
+                        modifier = Modifier
+                            .size(200.dp)
+                            .padding(10.dp)
+                    )
+                }
+
+                // 微信发送长图海报（最推荐，对方打开即看）
+                Button(
+                    onClick = {
+                        val poster = CheckInShareHelper.generateReportCardBitmap(medications, allCheckIns)
+                        CheckInShareHelper.shareBitmap(context, poster, "夜叉护笺_打卡长图", "微信发送服药打卡长图")
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Default.Image, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("发微信 · 分享打卡长图海报")
+                }
+
+                // 微信发送纯文字报告
+                OutlinedButton(
+                    onClick = {
+                        CheckInShareHelper.shareTextReport(context, fullTextReport)
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Default.Share, contentDescription = null)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("发微信 · 分享文字打卡报告")
+                }
+
+                // 分享二维码图 & 保存长图到相册
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            CheckInShareHelper.shareBitmap(context, qrBitmap, "夜叉护笺_打卡二维码", "发送打卡二维码")
+                        },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Icon(Icons.Default.QrCode2, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("发二维码", style = MaterialTheme.typography.labelMedium)
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            scope.launch {
+                                val poster = CheckInShareHelper.generateReportCardBitmap(medications, allCheckIns)
+                                val tempFile = CheckInShareHelper.saveBitmapToShareCache(context, poster, "夜叉护笺_打卡长图")
+                                val res = viewModel.repository.imageStorage.saveImageToGallery(tempFile, "夜叉护笺_打卡记录")
+                                res.onSuccess {
+                                    Toast.makeText(context, "打卡长图已保存到相册（Pictures/夜叉护笺）", Toast.LENGTH_SHORT).show()
+                                }.onFailure { err ->
+                                    Toast.makeText(context, "保存失败：${err.message}", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("存长图", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+
+                TextButton(
+                    onClick = {
+                        CheckInShareHelper.copyTextToClipboard(context, fullTextReport)
+                        Toast.makeText(context, "已复制打卡文字报告，可直接粘贴到微信发送", Toast.LENGTH_SHORT).show()
+                    }
+                ) {
+                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("复制纯文本报告")
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("关闭")
+            }
+        }
+    )
 }
 
 @Composable

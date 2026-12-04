@@ -14,8 +14,8 @@ android {
         applicationId = "com.yechahujian.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 3
-        versionName = "1.6.0"
+        versionCode = 4
+        versionName = "1.7.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -77,6 +77,9 @@ dependencies {
 
     // Android Biometric Authentication (Fingerprint / Face / Device Credential)
     implementation("androidx.biometric:biometric:1.1.0")
+
+    // Pure-Java QR code generator for quick check-in sharing
+    implementation("com.google.zxing:core:3.5.3")
 
     // Unit testing
     testImplementation("junit:junit:4.13.2")
