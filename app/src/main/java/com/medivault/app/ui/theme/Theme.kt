@@ -1,9 +1,16 @@
 package com.medivault.app.ui.theme
 
+import android.app.Activity
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
+import com.medivault.app.util.ThemeMode
 
 val MediTeal = Color(0xFF0F766E)
 val MediTealLight = Color(0xFFCCFBF1)
@@ -40,10 +47,54 @@ private val MediLightColorScheme = lightColorScheme(
     onError = Color.White
 )
 
+private val MediDarkColorScheme = darkColorScheme(
+    primary = Color(0xFF2DD4BF),
+    onPrimary = Color(0xFF042F2E),
+    primaryContainer = Color(0xFF134E4A),
+    onPrimaryContainer = Color(0xFFCCFBF1),
+    secondary = Color(0xFF38BDF8),
+    onSecondary = Color(0xFF082F49),
+    secondaryContainer = Color(0xFF0C4A6E),
+    onSecondaryContainer = Color(0xFFE0F2FE),
+    tertiary = Color(0xFFFBBF24),
+    onTertiary = Color(0xFF451A03),
+    tertiaryContainer = Color(0xFF78350F),
+    onTertiaryContainer = Color(0xFFFEF3C7),
+    background = Color(0xFF0B1315),
+    onBackground = Color(0xFFE2E8F0),
+    surface = Color(0xFF142023),
+    onSurface = Color(0xFFE2E8F0),
+    surfaceVariant = Color(0xFF1E2F33),
+    onSurfaceVariant = Color(0xFF94A3B8),
+    error = Color(0xFFFB7185),
+    onError = Color(0xFF4C0519)
+)
+
 @Composable
-fun MediVaultTheme(content: @Composable () -> Unit) {
+fun MediVaultTheme(
+    themeMode: ThemeMode = ThemeMode.SYSTEM,
+    content: @Composable () -> Unit
+) {
+    val useDarkTheme = when (themeMode) {
+        ThemeMode.SYSTEM -> isSystemInDarkTheme()
+        ThemeMode.LIGHT -> false
+        ThemeMode.DARK -> true
+    }
+
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window
+            if (window != null) {
+                val controller = WindowCompat.getInsetsController(window, view)
+                controller.isAppearanceLightStatusBars = !useDarkTheme
+                controller.isAppearanceLightNavigationBars = !useDarkTheme
+            }
+        }
+    }
+
     MaterialTheme(
-        colorScheme = MediLightColorScheme,
+        colorScheme = if (useDarkTheme) MediDarkColorScheme else MediLightColorScheme,
         content = content
     )
 }

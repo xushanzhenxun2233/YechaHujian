@@ -1,6 +1,7 @@
 package com.medivault.app.ui.screens
 
 import android.Manifest
+import android.app.TimePickerDialog
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -30,12 +31,14 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Alarm
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Medication
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -79,6 +82,7 @@ import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import coil.compose.AsyncImage
 import com.medivault.app.data.db.MedicationEntity
+import com.medivault.app.notification.MedicationAlarmScheduler
 import com.medivault.app.ui.components.SimplePhotoPreviewDialog
 import com.medivault.app.ui.viewmodel.MediVaultViewModel
 import java.io.File
@@ -368,15 +372,50 @@ fun MedicationsScreen(viewModel: MediVaultViewModel) {
                                         color = MaterialTheme.colorScheme.tertiary,
                                         fontWeight = FontWeight.SemiBold
                                     )
+                                if (med.reminderEnabled && med.isActive) {
+                                    val reminderSummary = med.parsedReminderTimes().joinToString(" · ")
+                                    if (reminderSummary.isNotBlank()) {
+                                        Spacer(modifier = Modifier.height(3.dp))
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(
+                                                Icons.Default.Alarm,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = "提醒：$reminderSummary",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                    }
+                                }
                                 }
 
-                                IconButton(
-                                    onClick = {
-                                        editingMedication = med
-                                        showAddDialog = true
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    IconButton(
+                                        onClick = {
+                                            editingMedication = med
+                                            showAddDialog = true
+                                        }
+                                    ) {
+                                        Icon(Icons.Default.Edit, contentDescription = "编辑药品")
                                     }
-                                ) {
-                                    Icon(Icons.Default.Edit, contentDescription = "编辑药品")
+                                    if (med.reminderEnabled && med.isActive) {
+                                        IconButton(
+                                            onClick = { viewModel.sendTestMedicationReminder(med) },
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Icon(
+                                                Icons.Default.NotificationsActive,
+                                                contentDescription = "测试提醒弹窗",
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             }
 
@@ -506,6 +545,7 @@ private fun StatSummaryCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun MedicationEditorDialog(
     initial: MedicationEntity?,
@@ -523,6 +563,13 @@ private fun MedicationEditorDialog(
     var scheduleHint by remember { mutableStateOf(initial?.scheduleHint ?: "早中晚饭后") }
     var note by remember { mutableStateOf(initial?.note ?: "") }
     var isActive by remember { mutableStateOf(initial?.isActive ?: true) }
+    var reminderEnabled by remember { mutableStateOf(initial?.reminderEnabled ?: true) }
+    var reminderTimesList by remember {
+        mutableStateOf(
+            initial?.parsedReminderTimes()?.takeIf { it.isNotEmpty() }
+                ?: MedicationAlarmScheduler.defaultTimesForCount(initial?.timesPerDay ?: 3)
+        )
+    }
     var imageFileName by remember { mutableStateOf(initial?.imageFileName) }
 
     var pendingCameraFile by remember { mutableStateOf<File?>(null) }
@@ -660,19 +707,75 @@ private fun MedicationEditorDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                // 每日次数选择
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    modifier = Modifier.fillMaxWidth()
+                // 每日打卡次数选择（独立一行 + FlowRow 自动换行，彻底修复选项截断并支持 1~6 次）
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text("每日打卡次数：", style = MaterialTheme.typography.bodyMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        listOf(1, 2, 3, 4).forEach { count ->
+                    Text("每日打卡次数：", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        listOf(1, 2, 3, 4, 5, 6).forEach { count ->
                             FilterChip(
                                 selected = timesPerDay == count,
-                                onClick = { timesPerDay = count },
+                                onClick = {
+                                    timesPerDay = count
+                                    reminderTimesList = MedicationAlarmScheduler.defaultTimesForCount(count)
+                                },
                                 label = { Text("${count}次") }
+                            )
+                        }
+                    }
+                }
+
+                // 到点服药提醒开关与时间点自定义
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("到点通知弹窗提醒吃药", style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Medium)
+                        Text(
+                            text = "到点弹窗并支持一键打卡，点击下方时间可修改",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(checked = reminderEnabled, onCheckedChange = { reminderEnabled = it })
+                }
+
+                if (reminderEnabled) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        reminderTimesList.forEachIndexed { idx, timeStr ->
+                            FilterChip(
+                                selected = true,
+                                onClick = {
+                                    val parts = timeStr.split(":")
+                                    val h = parts.getOrNull(0)?.toIntOrNull() ?: 8
+                                    val m = parts.getOrNull(1)?.toIntOrNull() ?: 0
+                                    TimePickerDialog(
+                                        context,
+                                        { _, pickedHour, pickedMin ->
+                                            val formatted = String.format(Locale.US, "%02d:%02d", pickedHour, pickedMin)
+                                            reminderTimesList = reminderTimesList.toMutableList().apply {
+                                                this[idx] = formatted
+                                            }
+                                        },
+                                        h,
+                                        m,
+                                        true
+                                    ).show()
+                                },
+                                leadingIcon = {
+                                    Icon(Icons.Default.Alarm, contentDescription = null, modifier = Modifier.size(16.dp))
+                                },
+                                label = { Text("第${idx + 1}次 $timeStr") }
                             )
                         }
                     }
@@ -728,7 +831,9 @@ private fun MedicationEditorDialog(
                         timesPerDay = timesPerDay,
                         scheduleHint = scheduleHint.ifBlank { "按医嘱服用" },
                         note = note.trim(),
-                        isActive = isActive
+                        isActive = isActive,
+                        reminderEnabled = reminderEnabled,
+                        reminderTimes = reminderTimesList.joinToString(",")
                     )
                     onSave(entity)
                 }

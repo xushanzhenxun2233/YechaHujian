@@ -418,7 +418,7 @@ fun RecordsScreen(viewModel: MediVaultViewModel) {
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .aspectRatio(1f)
-                                        .background(Color(0xFFE2E8F0))
+                                        .background(MaterialTheme.colorScheme.surfaceVariant)
                                 ) {
                                     AsyncImage(
                                         model = imageFile,

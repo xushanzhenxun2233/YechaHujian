@@ -47,6 +47,9 @@ interface MedicationDao {
     @Query("SELECT * FROM medications ORDER BY purchasedAt DESC")
     suspend fun getAllSync(): List<MedicationEntity>
 
+    @Query("SELECT * FROM medications WHERE id = :id LIMIT 1")
+    suspend fun getByIdSync(id: Long): MedicationEntity?
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(medication: MedicationEntity): Long
 

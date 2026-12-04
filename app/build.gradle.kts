@@ -14,8 +14,8 @@ android {
         applicationId = "com.yechahujian.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "1.1.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
@@ -74,6 +74,9 @@ dependencies {
 
     // Serialization for full ZIP/JSON backup & restore
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
+
+    // Android Biometric Authentication (Fingerprint / Face / Device Credential)
+    implementation("androidx.biometric:biometric:1.1.0")
 
     // Unit testing
     testImplementation("junit:junit:4.13.2")

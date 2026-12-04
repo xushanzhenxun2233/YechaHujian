@@ -41,10 +41,15 @@ data class MedicationEntity(
     val scheduleHint: String = "早中晚饭后",
     val note: String = "",
     val isActive: Boolean = true,
-    val purchasedAt: Long = System.currentTimeMillis()
+    val purchasedAt: Long = System.currentTimeMillis(),
+    val reminderEnabled: Boolean = false,
+    val reminderTimes: String = "" // 逗号分隔的 HH:mm，如 "08:00,12:30,19:00"
 ) {
     val totalPrice: Double
         get() = unitPrice * quantity
+
+    fun parsedReminderTimes(): List<String> =
+        reminderTimes.split(",").map { it.trim() }.filter { it.matches(Regex("^\\d{2}:\\d{2}$")) }
 }
 
 /**
